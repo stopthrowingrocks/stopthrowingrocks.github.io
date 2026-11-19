@@ -1343,6 +1343,13 @@ export interface ProofWorkspaceHandle {
   copyProofText: () => Promise<void>;
   /** Parse lispy proof text from the clipboard and replace the workspace with it. */
   pasteProofText: () => Promise<void>;
+  /**
+   * Replace the workspace with this proof text, throwing a readable message if it will not
+   * parse. How the text pane hands its buffer back when you switch to blocks.
+   */
+  replaceProofText: (text: string) => void;
+  /** Re-measure after the pane has been hidden, which is how the text pane leaves it. */
+  revealed: () => void;
   /** Parse lispy proof text and splice it into the proof without disturbing the rest. */
   insertProofText: () => Promise<void>;
   /** End cell picking: forget a selected pick-cells block, keeping its proof step as context. */
@@ -1546,9 +1553,12 @@ export const BlocklyProof = forwardRef<ProofWorkspaceHandle, ProofWorkspaceProps
       await navigator.clipboard.writeText(printProof(currentBlocks, puzzle, results));
     },
     async pasteProofText() {
+      // `this` is the handle: these are only ever called as `workspaceRef.current?.method()`.
+      this.replaceProofText(await navigator.clipboard.readText());
+    },
+    replaceProofText(text: string) {
       const workspace = workspaceRef.current;
       if (!workspace) return;
-      const text = await navigator.clipboard.readText();
       const parsed = parseProof(text, puzzle); // throws with a readable message on bad syntax
       Blockly.Events.disable();
       try {
@@ -1565,6 +1575,13 @@ export const BlocklyProof = forwardRef<ProofWorkspaceHandle, ProofWorkspaceProps
       callbacksRef.current.onSelection(null, false, [], null, false);
       callbacksRef.current.onChange(workspaceProof(workspace, puzzle));
       saveWorkspace(workspace);
+    },
+    revealed() {
+      const workspace = workspaceRef.current;
+      if (!workspace) return;
+      // Nothing resized while the pane was hidden, so Blockly still holds the metrics it had
+      // when it went away -- or zeroes, if it was hidden when it was injected.
+      Blockly.svgResize(workspace);
     },
     editSelectedCell(cell: number) {
       const block = selectedRef.current;

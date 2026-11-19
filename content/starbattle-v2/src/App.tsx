@@ -6,6 +6,8 @@ import {
 } from './engine';
 import { Board, type Coverage } from './Board';
 import { BlocklyProof, type ProofWorkspaceHandle } from './BlocklyProof';
+import { TextProof } from './TextProof';
+import { printProof } from './proofText';
 import levelsData from './levels.json';
 import testLevels from './test-levels.json';
 import './App.css';
@@ -21,6 +23,28 @@ const allLevels = import.meta.env.DEV
   : (levelsData as RawLevel[]);
 const allPuzzles = parseLevels(allLevels);
 const groups = groupPuzzles(allPuzzles);
+/** The board the app opens on, whose draft decides which pane it opens in. */
+const FIRST_PUZZLE = groups[0][1][0];
+
+/*
+ * A text draft outlives a refresh, because in text mode the text is the proof and the workspace
+ * behind it is a version back. Only the text pane saves one: switching to blocks puts the proof
+ * into the workspace, whose own autosave takes over, so the draft is dropped rather than left
+ * to come back later and overwrite it. One per board, and holding a draft is also what says
+ * which pane that board was last worked in.
+ */
+const textKeyFor = (puzzle: Puzzle): string =>
+  `starbattle-proof-text:${puzzle.name}:${puzzle.categoryIndex}`;
+
+function savedDraft(puzzle: Puzzle): string | null {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(textKeyFor(puzzle)) ?? 'null') as
+      { text?: unknown } | null;
+    return saved && typeof saved.text === 'string' ? saved.text : null;
+  } catch {
+    return null;   // a private window, or storage full: there is simply no draft
+  }
+}
 
 function factText(fact: Fact, size: number): string {
   return `★{${fact.cells.map(cell => posLabel(cell, size)).join(' ')}} ${opSymbol(fact.op)} ${fact.target}`;
@@ -67,8 +91,41 @@ function App() {
   const [editingFact, setEditingFact] = useState<string | null>(null);
   const workspaceRef = useRef<ProofWorkspaceHandle>(null);
   const clearContextRef = useRef<() => void>(() => {});
+  /*
+   * Blocks or text, and whichever is showing owns the proof.
+   *
+   * The alternative -- keeping both live off one source -- means rebuilding hundreds of Blockly
+   * blocks on every keystroke, and block ids are what the focused step and Blockly's undo
+   * history hang off, so each rebuild would drop both. Instead the text is printed from the
+   * workspace on the way in and parsed back into it on the way out. The workspace stays mounted
+   * behind the text pane so its own autosave and undo survive the trip; `onChange` from it is
+   * ignored while the text pane is showing, so the two cannot fight over `blocks`.
+   */
+  const [mode, setMode] = useState<'blocks' | 'text'>(
+    savedDraft(FIRST_PUZZLE) === null ? 'blocks' : 'text');
+  const [proofText, setProofText] = useState(savedDraft(FIRST_PUZZLE) ?? '');
+  /*
+   * `switchMode` sets this before it hands the proof over, so the workspace's change listener
+   * -- which fires on a timer, after the handover -- reads the mode the app is moving to rather
+   * than the one it is leaving. The effect only keeps it honest for every other way `mode` can
+   * change; writing it during render is what React warns about and does not need to happen.
+   */
+  const modeRef = useRef(mode);
+  useEffect(() => { modeRef.current = mode; }, [mode]);
+  /** Which board the text in hand was written for, so it is never saved under another's key. */
+  const draftFor = useRef(textKeyFor(FIRST_PUZZLE));
 
   const puzzle: Puzzle = groups[category][1][level];
+  const textKey = textKeyFor(puzzle);
+  useEffect(() => {
+    // The state for a board that has just been switched away from is still in hand for one
+    // render; without this it would be written under the new board's key.
+    if (draftFor.current !== textKey) return;
+    try {
+      if (mode === 'text') window.localStorage.setItem(textKey, JSON.stringify({ text: proofText }));
+      else window.localStorage.removeItem(textKey);
+    } catch { /* a private window, or storage full: the draft just does not survive a refresh */ }
+  }, [mode, proofText, textKey]);
   const evaluation = useMemo(() => evaluate(puzzle, blocks), [puzzle, blocks]);
   const selected = selectedId ? evaluation.results.get(selectedId) : undefined;
   const liveScope = selected
@@ -267,9 +324,41 @@ function App() {
     ));
   }
 
+  /** Hand the proof from one pane to the other, which is the only time they are both read. */
+  function switchMode(next: 'blocks' | 'text') {
+    if (next === mode) return;
+    if (next === 'text') {
+      draftFor.current = textKey;
+      setProofText(printProof(blocks, puzzle));
+      modeRef.current = 'text';
+      setMode('text');
+      return;
+    }
+    try {
+      // Before the mode flips, so the workspace's own `onChange` is heard again and the blocks
+      // it reports -- with Blockly ids the panels can select -- replace the text-parsed ones.
+      modeRef.current = 'blocks';
+      workspaceRef.current?.replaceProofText(proofText);
+      setSelectedId(null);
+      setMode('blocks');
+      // The workspace was laid out hidden, so it has to be told its size has changed.
+      requestAnimationFrame(() => workspaceRef.current?.revealed());
+    } catch (error) {
+      modeRef.current = 'text';
+      window.alert(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   function switchPuzzle(nextCategory: number, nextLevel: number) {
     setCategory(nextCategory);
     setLevel(nextLevel);
+    // Each board keeps its own draft, and whether the text pane is showing is part of it.
+    const next = groups[nextCategory][1][nextLevel];
+    const draft = savedDraft(next);
+    draftFor.current = textKeyFor(next);
+    setProofText(draft ?? '');
+    modeRef.current = draft === null ? 'blocks' : 'text';
+    setMode(modeRef.current);
     resetView();
   }
 
@@ -304,7 +393,18 @@ function App() {
           title="Add proof text from the clipboard after the selected step, keeping the rest"
           onClick={() => workspaceRef.current?.insertProofText().catch(error => window.alert(error.message))}
         >insert from text</button>
-        <span className="header-help">Drag proof blocks together. Select a cell-set block, then click the board.</span>
+        <button
+          className={`hdr-btn${mode === 'text' ? ' active' : ''}`}
+          title={mode === 'blocks'
+            ? 'Edit the proof as text, with every statement\'s result beside it'
+            : 'Back to blocks, carrying the text across'}
+          onClick={() => switchMode(mode === 'blocks' ? 'text' : 'blocks')}
+        >{mode === 'blocks' ? 'text mode' : 'block mode'}</button>
+        <span className="header-help">
+          {mode === 'blocks'
+            ? 'Drag proof blocks together. Select a cell-set block, then click the board.'
+            : 'Type the proof. The caret picks the step the board and hypotheses show.'}
+        </span>
       </section>
 
       <section id="content">
@@ -544,6 +644,18 @@ function App() {
             setDragging(false);
           }}
         >
+          {mode === 'text' && (
+            <TextProof
+              puzzle={puzzle}
+              value={proofText}
+              onValue={setProofText}
+              results={evaluation.results}
+              onChange={setBlocks}
+              onSelect={setSelectedId}
+              selectedId={selectedId}
+            />
+          )}
+          <div className="blockly-pane" hidden={mode === 'text'}>
           <BlocklyProof
             key={proofKey}
             ref={workspaceRef}
@@ -552,7 +664,7 @@ function App() {
             fallbackFacts={displayState.facts}
             factLabel={displayName}
             onNeutralClick={clearContext}
-            onChange={setBlocks}
+            onChange={next => { if (modeRef.current === 'blocks') setBlocks(next); }}
             onSelection={(proofId, isPicking, cells, hypothesis, startedPicking) => {
               setSelectedId(proofId);
               setSelectedHypothesis(hypothesis);
@@ -565,6 +677,7 @@ function App() {
               }
             }}
           />
+          </div>
         </div>
       </section>
 

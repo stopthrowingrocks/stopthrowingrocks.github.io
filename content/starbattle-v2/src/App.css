@@ -309,3 +309,68 @@
   opacity: 0.7;
   font-style: italic;
 }
+
+/*
+ * Text mode: the proof as text, with each statement's result on its own line beside it.
+ *
+ * The editor and the gutter are two elements that have to agree on where every line is, so
+ * they share one line height and one top padding, the editor never wraps, and its scroll is
+ * copied onto the gutter. Anything that breaks that agreement -- a wrapped line, a different
+ * font size -- slides every annotation below it out of place.
+ */
+.text-proof {
+  --proof-line: 19px;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+.text-proof-panes {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.text-proof-editor,
+.text-proof-gutter {
+  padding: 8px 10px 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: var(--proof-line);
+  white-space: pre;
+}
+.text-proof-editor {
+  flex: 1 1 62%;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  border-right: 1px solid var(--border);
+  outline: none;
+  resize: none;
+  background: var(--bg);
+  color: var(--text-h);
+  tab-size: 2;
+  overflow: auto;
+}
+.text-proof-gutter {
+  flex: 0 0 38%;
+  overflow: hidden;
+  color: var(--text);
+}
+.text-proof-note {
+  height: var(--proof-line);
+  overflow: hidden;
+  border-radius: 3px;
+  text-overflow: ellipsis;
+}
+.text-proof-note.error { color: #e94560; font-weight: 600; }
+.text-proof-note.skipped { color: #a06a00; }
+.text-proof-note.at-caret { background: var(--accent-bg); }
+.text-proof-note.selected { color: var(--text-h); }
+.text-proof-status {
+  flex: none;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.text-proof-status.broken { color: #e94560; font-weight: 600; }
+.hdr-btn.active { border-color: var(--accent-border); color: var(--accent); }

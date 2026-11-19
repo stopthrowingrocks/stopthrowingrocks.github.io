@@ -229,7 +229,12 @@ function atom(v: string): Sx { return { t: 'atom', v, line: 0 }; }
 function tagged(tag: string, items: Sx[]): Sx { return { t: 'list', v: [atom(tag), ...items], line: 0 }; }
 
 /** One-line status comment for a block's evaluation result (used by the annotated printer). */
-function statusNote(r: BlockResult | undefined): string | undefined {
+/**
+ * One statement's outcome, as the `;` comment the printer appends — and as the text pane's
+ * gutter shows it, so the annotation beside a line in the editor reads the same as the one in
+ * a saved `.lisp` file.
+ */
+export function statusNote(r: BlockResult | undefined): string | undefined {
   if (!r) return undefined;
   if (r.status === 'ok') return r.note ? `ok: ${r.note}` : 'ok';
   if (r.status === 'error') return `ERROR: ${r.error}`;
@@ -494,7 +499,24 @@ function section(items: Sx[], tag: string, formLine: number): Sx[] {
   return found;
 }
 
+/**
+ * Where each statement started, by block id, from the most recent `parseProof`.
+ *
+ * The text pane needs this in both directions: to put a statement's result beside the line the
+ * reader wrote it on, and to answer "which step is the caret in". It cannot come from the
+ * printer, because the text being annotated is the one in the editor rather than one this
+ * module laid out, and a line there is wherever the author put it.
+ */
+let stmtLines = new Map<string, number>();
+
+/** `parseStmtCore`, plus a note of the line the statement opened on. */
 function parseStmt(sx: Sx, puzzle: Puzzle): Block {
+  const block = parseStmtCore(sx, puzzle);
+  stmtLines.set(block.id, sx.line);
+  return block;
+}
+
+function parseStmtCore(sx: Sx, puzzle: Puzzle): Block {
   const items = asList(sx, 'a proof statement');
   const kw = head(items);
   const id = newTextId();
@@ -600,8 +622,48 @@ function parseStmt(sx: Sx, puzzle: Puzzle): Block {
   }
 }
 
+/** The 1-based line of `text` that `offset` falls on. */
+export function lineAt(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset && i < text.length; i++) if (text[i] === '\n') line++;
+  return line;
+}
+
+/**
+ * The statement a caret on `line` is in, given a `parseProofWithLines` map: the last one that
+ * opened at or above it.
+ *
+ * Which is the innermost enclosing statement, because a body is written below the form that
+ * holds it and indented, so everything inside a form opened later than the form itself. On a
+ * line that only closes parens the answer is the last statement inside — the caret is still
+ * within it on the way out.
+ */
+export function statementAtLine(lines: Map<string, number>, line: number): string | null {
+  let best: string | null = null;
+  let bestLine = 0;
+  for (const [id, at] of lines) {
+    if (at <= line && at >= bestLine) { best = id; bestLine = at; }
+  }
+  return best;
+}
+
+/**
+ * `parseProof`, plus the 1-based line each statement opened on.
+ *
+ * Nested statements are in it too, keyed the same way: the map is filled as the parser builds
+ * each block, so one entry exists per statement at any depth.
+ */
+export function parseProofWithLines(
+  text: string,
+  puzzle: Puzzle,
+): { blocks: Block[]; lines: Map<string, number> } {
+  const blocks = parseProof(text, puzzle);
+  return { blocks, lines: new Map(stmtLines) };
+}
+
 export function parseProof(text: string, puzzle: Puzzle): Block[] {
   idCounter = 0;
+  stmtLines = new Map();
   let forms: Sx[];
   try {
     forms = readAll(text);
