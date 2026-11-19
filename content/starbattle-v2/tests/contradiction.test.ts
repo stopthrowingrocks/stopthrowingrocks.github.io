@@ -69,3 +69,40 @@ test('re-eliminating a contradictory cell leaves it contradictory', () => {
   `);
   assert.equal(final.cells[A1], 'contradiction', 'the mark is not overwritten back to elim');
 });
+
+/*
+ * An argument that rests on the assumption being absurd has to name what it breaks.
+ *
+ * `by-contradiction` closes with nothing connected when the body is contradictory, which is
+ * what discharging a refuted supposition needs. That exemption is for a contradiction the
+ * body derived: where the assumption alone is absurd there is no body, every step in it is
+ * unreachable, and a silent close states no reason at all.
+ */
+test('an empty body whose assumption breaks a hypothesis has to name it', () => {
+  // 5x5 1x: assuming a star at A4 leaves region 3 with nowhere to put its own.
+  const { results } = run('(claim (is-elim A4) (by-contradiction (body)))');
+  const errors = [...results.values()].map(r => r.error).filter(Boolean);
+  assert.deepEqual(errors, [
+    'the assumption alone is contradictory — connect region 3',
+    'the claim proof contains an invalid step',
+  ]);
+});
+
+test('and naming it closes the claim', () => {
+  const { results, final } = run('(claim (is-elim A4) (by-contradiction (body) (via region3)))');
+  assert.deepEqual([...results.values()].map(r => r.error).filter(Boolean), []);
+  assert.equal(final.cells[3 * 5], 'elim', 'A4 is proved empty');
+});
+
+test('an assumption that breaks only the board needs nothing named', () => {
+  // A1 holds a star, so B1 beside it is already crossed out; assuming a star there clashes
+  // in the cell itself. No hypothesis is impossible, so a `via` would have nothing to name.
+  const { results, final } = run(`
+    (claim (is-star A1) (sorry))
+    (claim (is-elim B1) (by-contradiction (body)))
+  `);
+  const errors = [...results.values()].map(r => r.error).filter(Boolean);
+  assert.deepEqual(errors, []);
+  assert.equal(final.cells[A1], 'star');
+  assert.equal(final.cells[1], 'elim', 'B1 stays empty, as the star beside it already made it');
+});

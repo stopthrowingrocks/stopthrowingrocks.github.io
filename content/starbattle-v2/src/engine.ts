@@ -1566,11 +1566,26 @@ function evalSeq(
          * so an argument that names its reason is held to it.
          */
         else if (!b.contradiction) {
-          if (end.contradiction) {
+          /*
+           * The exemption is for a contradiction the body *derived*. Where the assumption was
+           * absurd on its own, the body holds nothing — every step after it is unreachable —
+           * and the whole argument is "look at the hypothesis this breaks", so it has to say
+           * which one. Without this, any claim whose negation overfills a line passed with an
+           * empty body and no stated reason.
+           *
+           * Nothing to name is still allowed: assuming a star on a cell already crossed out,
+           * or next to one already starred, breaks the board itself rather than a hypothesis.
+           * Anything impossible here was broken by the assumption, since a state that already
+           * held an impossible fact would have been contradictory and this block skipped.
+           */
+          const broken = inner.contradiction ? end.facts.find(fact => fact.impossible) : undefined;
+          if (!end.contradiction) {
+            error = 'connect the contradictory hypothesis at the end';
+          } else if (broken) {
+            error = `the assumption alone is contradictory — connect ${factName(broken)}`;
+          } else {
             addGoalFacts(next, puzzle, goal, 'prv');
             note = 'the body is contradictory, which closes the goal';
-          } else {
-            error = 'connect the contradictory hypothesis at the end';
           }
         }
         else {
