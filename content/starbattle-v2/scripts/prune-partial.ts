@@ -5,16 +5,23 @@
  * solved". The invariant that makes sense for a partial proof is instead: every step still
  * holds, and every cell the original settled is still settled, to the same value.
  *
- *   npx tsx scripts/prune-partial.ts <index> <proofFile> [--out FILE]
+ *   npx tsx scripts/prune-partial.ts <index> <proofFile> [--out FILE] [--keep-suppositions]
+ *
+ * `--keep-suppositions` widens the invariant to the work inside each `suppose`: every one of
+ * them still has to settle as many cells as it did, and still has to reach a contradiction if
+ * it reached one. Without it a supposition the board never discharges is contributing nothing
+ * to the board and goes, which is right for a finished proof and wrong for one being written:
+ * asking "if I assume this, do I finish the puzzle or break it?" is work in progress, and the
+ * whole branch is the answer being built.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
-import { evaluate } from '../src/engine';
+import { childContainers, evaluate } from '../src/engine';
 import { parseProof, printProof } from '../src/proofText';
 import { parseLevels } from '../src/puzzles';
 import { prune, allStatements } from '../src/saturate';
 import { proofCost } from '../src/search';
 import levelsData from '../src/levels.json';
-import type { Block, Puzzle } from '../src/types';
+import type { Block, BlockResult, Puzzle } from '../src/types';
 
 const args = process.argv.slice(2);
 const index = Number(args[0]);
@@ -27,10 +34,41 @@ const flag = (name: string) => {
   const at = args.indexOf(`--${name}`);
   return at === -1 ? undefined : args[at + 1];
 };
+const keepSuppositions = args.includes('--keep-suppositions');
 
 const puzzle: Puzzle = parseLevels(levelsData)[index];
 const original = parseProof(readFileSync(file, 'utf8'), puzzle);
 const total = puzzle.size * puzzle.size;
+
+/**
+ * What the body of one `suppose` has established, keyed by the block so that losing the block
+ * itself counts as losing the work. A suppose block's result carries its body's end state as
+ * `scope` -- the board as it would be if the supposition held -- and that is where its
+ * progress shows: cells it settles there, or a contradiction, which refutes the supposition
+ * outright and is the other way the branch can pay off.
+ */
+type Work = { name: string; settled: number; contradiction: boolean };
+
+function suppositionWork(blocks: Block[], results: Map<string, BlockResult>): Map<string, Work> {
+  const work = new Map<string, Work>();
+  const walk = (list: Block[]) => {
+    for (const block of list) {
+      if (block.type === 'suppose') {
+        const scope = results.get(block.id)?.scope;
+        if (scope) {
+          work.set(block.id, {
+            name: block.name.trim() || block.id,
+            settled: scope.cells.filter(cell => cell !== null).length,
+            contradiction: scope.contradiction,
+          });
+        }
+      }
+      for (const [, body] of childContainers(block)) walk(body);
+    }
+  };
+  walk(blocks);
+  return work;
+}
 
 const outcome = (blocks: Block[]) => {
   const { results, final } = evaluate(puzzle, blocks);
@@ -40,6 +78,7 @@ const outcome = (blocks: Block[]) => {
     cells: final.cells,
     settled: final.cells.filter(c => c !== null).length,
     supposed: final.suppositions.length,
+    work: suppositionWork(blocks, results),
   };
 };
 
@@ -50,6 +89,12 @@ const show = (label: string, blocks: Block[], o: ReturnType<typeof outcome>, ext
     + `${o.settled}/${total} settled, ${o.supposed} suppositions, ${o.bad} failing${extra}`);
 
 show('original:', original, base);
+if (keepSuppositions && base.work.size > 0) {
+  const inside = [...base.work.values()]
+    .map(w => `${w.name} ${w.contradiction ? '⊥' : `${w.settled}/${total}`}`)
+    .join(', ');
+  console.log(`  holding each suppose to what it proves: ${inside}`);
+}
 if (base.bad > 0) {
   console.error('Some step already fails — refusing to prune a proof that does not hold.');
   process.exit(2);
@@ -68,7 +113,15 @@ if (base.bad > 0) {
  */
 const holds = (blocks: Block[]) => {
   const now = outcome(blocks);
-  return now.bad === 0 && now.settled >= base.settled;
+  if (now.bad > 0 || now.settled < base.settled) return false;
+  if (!keepSuppositions) return true;
+  for (const [id, was] of base.work) {
+    const still = now.work.get(id);
+    if (!still) return false;
+    if (still.settled < was.settled) return false;
+    if (was.contradiction && !still.contradiction) return false;
+  }
+  return true;
 };
 
 const started = Date.now();
