@@ -52,3 +52,22 @@ test('a stored fact reference keeps the name it points at', () => {
   const workspace = reload(saved([{ type: 'sb_fact', fields: { FACT: 'define:abc' } }]));
   assert.equal(workspace.getBlocksByType('sb_fact', false)[0].getFieldValue('FACT'), 'define:abc');
 });
+
+/*
+ * What the wheel-while-dragging listener assumes about Blockly.
+ *
+ * Blockly swallows the wheel while a gesture is in progress, so the workspace is scrolled from
+ * a capture-phase listener instead, and the gesture's recorded press point is shifted by the
+ * same pixels to keep the held block under the pointer. That press point is private API, so an
+ * upgrade that renames it would silently go back to the block jumping on the next pointer
+ * move. These assertions are here to fail loudly instead.
+ */
+test('the gesture fields the wheel listener reaches for still exist', () => {
+  assert.equal(typeof Blockly.Gesture.inProgress, 'function', 'the condition it keys on');
+  const press = { clientX: 11, clientY: 22, type: 'pointerdown' } as unknown as PointerEvent;
+  const gesture = new Blockly.Gesture(press, new Blockly.Workspace() as never);
+  const point = (gesture as unknown as { mouseDownXY?: { x: number; y: number } }).mouseDownXY;
+  assert.ok(point, 'the press point is recorded under this name');
+  assert.equal(typeof point!.x, 'number');
+  assert.equal(typeof point!.y, 'number');
+});

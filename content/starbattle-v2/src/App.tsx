@@ -160,17 +160,20 @@ function App() {
     : displayState.facts;
 
   /*
-   * The wheel keeps working while a block is in hand; nothing scrolls on its own.
+   * Nothing scrolls on its own while a hypothesis is in hand.
    *
    * Edge-scrolling used to live here, and it was the problem: reaching for a block near the top
    * or bottom of the workspace is the ordinary case, needs no scrolling, and scrolling then
    * pulls the drop target away from the pointer. Turning the wheel is different -- it is asked
    * for, so it can only surprise you if you did it.
    *
-   * The shim is needed because a native HTML5 drag swallows wheel events in most browsers, so
-   * without it the wheel does nothing at all mid-drag. Whatever lies under the pointer scrolls:
-   * the facts list by `scrollTop`, the workspace through Blockly, which moves its own canvas
-   * rather than a DOM element.
+   * Which is all this listener is for, and it reaches less far than it looks: a native HTML5
+   * drag is what carries a fact row, and browsers deliver no wheel events at all during one,
+   * so in Chrome and Firefox this never fires. It costs nothing where they do deliver it, and
+   * whatever lies under the pointer scrolls: the facts list by `scrollTop`, the workspace
+   * through Blockly, which moves its own canvas rather than a DOM element. Dragging a block
+   * inside the workspace is a Blockly gesture rather than an HTML5 drag, and there the wheel
+   * does work -- see the capture-phase listener in `BlocklyProof`.
    */
   function scrollUnderPointer(clientX: number, clientY: number, dy: number) {
     if (dy === 0) return;

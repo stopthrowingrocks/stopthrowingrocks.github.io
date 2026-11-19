@@ -1763,8 +1763,70 @@ export const BlocklyProof = forwardRef<ProofWorkspaceHandle, ProofWorkspaceProps
         scheduleAutosave();
       }
     };
+    /*
+     * The wheel scrolls the workspace while a block is in hand.
+     *
+     * Blockly's own wheel handler starts `if (Gesture.inProgress()) { preventDefault();
+     * stopPropagation(); }` — mid-drag it swallows the event and scrolls nothing, so a block
+     * cannot be carried to a target below the fold. Hence the capture phase: by the time the
+     * event reaches Blockly's handler it has been stopped.
+     *
+     * Keeping the block under the cursor is the fiddly part. The dragged block lives in its
+     * own SVG (`blocklyBlockDragSurface`) but `LayerManager.translateLayers` gives that layer
+     * the same transform as every other, so a scroll carries the held block along with the
+     * board, out from under the pointer. Where Blockly thinks the block belongs does not move
+     * with it: that is `startLoc + (pointer - mouseDownXY) / scale`, which the scroll does not
+     * enter. So the recorded press is shifted by the scrolled pixels and the drag is run again
+     * at the pointer, which puts the block back under the cursor within the same frame.
+     *
+     * By the pixels it *actually* scrolled, which is why the figure is read back off the
+     * workspace: `scroll` clamps to the scrollable area, so at the edge of the content it
+     * moves less than it was asked to, or not at all, and compensating by the asked-for
+     * amount walks the block off the cursor a notch per wheel click. Blockly's own
+     * normalization turns the event into pixels, since a wheel can report lines or pages.
+     *
+     * `mouseDownXY` is private, hence the guarded cast, and a test pins the name; without it
+     * the scroll still works and the block is left hanging off the cursor.
+     */
+    const pressPoint = (gesture: Blockly.Gesture): { x: number; y: number } | null => {
+      const point = (gesture as unknown as { mouseDownXY?: { x: number; y: number } }).mouseDownXY;
+      return point && typeof point.x === 'number' && typeof point.y === 'number' ? point : null;
+    };
+    const onWheelWhileDragging = (event: WheelEvent) => {
+      if (!Blockly.Gesture.inProgress()) return;   // stock wheel handling, untouched
+      // `getGesture` with no event hands back the gesture in progress; it only creates one for
+      // a pointerdown, so asking from a wheel handler cannot start anything.
+      const gesture = workspace.getGesture();
+      const dragger = gesture?.getCurrentDragger() ?? null;
+      // A block in hand. Dragging the workspace itself is already a scroll, and its dragger
+      // reads the scroll position we would be changing underneath it, so leave that alone.
+      if (!gesture || !dragger || !('onDrag' in dragger)) return;
+      event.preventDefault();
+      const delta = Blockly.browserEvents.getScrollDeltaPixels(event);
+      const fromX = workspace.scrollX;
+      const fromY = workspace.scrollY;
+      workspace.scroll(fromX - delta.x, fromY - delta.y);
+      const movedX = fromX - workspace.scrollX;
+      const movedY = fromY - workspace.scrollY;
+      const press = pressPoint(gesture);
+      if (!press || (movedX === 0 && movedY === 0)) return;
+      press.x -= movedX;
+      press.y -= movedY;
+      /*
+       * And run the drag again where the pointer already is. Blockly moves the block only when
+       * it handles a pointer event, so without this the block sits where the scroll carried it
+       * until the mouse moves again — scroll, let go, and it drops a notch off the cursor.
+       * `onDrag` takes the total delta from the press, which is what was just corrected.
+       */
+      dragger.onDrag(
+        new PointerEvent('pointermove', { clientX: event.clientX, clientY: event.clientY }),
+        new Blockly.utils.Coordinate(event.clientX - press.x, event.clientY - press.y),
+      );
+    };
+    window.addEventListener('wheel', onWheelWhileDragging, { capture: true, passive: false });
     workspace.addChangeListener(listener);
     return () => {
+      window.removeEventListener('wheel', onWheelWhileDragging, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('pointerup', onPointerUp, true);
       if (proofUpdateTimer !== null) clearTimeout(proofUpdateTimer);
