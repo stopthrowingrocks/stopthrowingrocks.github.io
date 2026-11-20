@@ -49,12 +49,19 @@ function holds(blocks: Block[]): boolean {
   return isSolved(final);
 }
 
-/** Rebuild a block with its nested bodies mapped — the containers the engine knows about. */
+/**
+ * Rebuild a block with its nested bodies mapped — the containers the engine knows about.
+ *
+ * `childContainers` in the engine is the register of what holds statements, and this has to
+ * agree with it: a container missing here is one whose contents no pass can see, so statements
+ * inside it are never removed, never costed and never deferred. `suppose` and `or_elim` were
+ * missing, which quietly exempted the whole body of every supposition.
+ */
 function mapBodies(block: Block, f: (body: Block[]) => Block[]): Block {
   switch (block.type) {
-    case 'argument': case 'claim': case 'by_contradiction':
+    case 'argument': case 'claim': case 'by_contradiction': case 'suppose':
       return { ...block, body: f(block.body) };
-    case 'constructor':
+    case 'constructor': case 'or_elim':
       return { ...block, left: f(block.left), right: f(block.right) };
     case 'by_cases':
       return { ...block, positive: f(block.positive), negative: f(block.negative) };
