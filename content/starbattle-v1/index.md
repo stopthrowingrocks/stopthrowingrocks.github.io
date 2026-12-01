@@ -7,6 +7,7 @@ subtitle = "PUZZLE. Place stars — one per row, column, and region, no touching
 tab_title = "Star Battle"
 +++
 
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="starbattle.css">
 
 <div id="sb-selector"></div>
