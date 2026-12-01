@@ -19,6 +19,7 @@
  *          --levels FILE     read the boards from FILE instead of src/levels.json
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { boardKey, proofFile, today } from '../src/provenance';
 import { join } from 'node:path';
 import { evaluate, initState, isSolved } from '../src/engine';
 import { printProof } from '../src/proofText';
@@ -98,7 +99,17 @@ function run(index: number, quiet: boolean): { solved: boolean; cost: number; st
     // solved" — and `prune-partial.ts` is the tool that trims these instead.
     if (result.blocks.length) {
       const text = printProof(result.blocks, puzzle);
-      if (outDir) writeFileSync(join(outDir, `partial-${index}.lisp`), `${text}\n`, 'utf8');
+      if (outDir) {
+        writeFileSync(join(outDir, `${boardKey(puzzle)}.machine.partial.lisp`), proofFile(text, {
+          board: boardKey(puzzle),
+          index,
+          status: `partial, ${proven}/${puzzle.size ** 2} cells`,
+          statements: allStatements(result.blocks).length,
+          cost: result.cost,
+          made: `${today()} by prove.ts ${args.join(' ')}`.trim(),
+          lineage: ['machine (saturation search, stalled)'],
+        }), 'utf8');
+      }
       if (!quiet) console.log(`\n${text}\n`);
     }
     return { solved: false, cost: result.cost, steps: allStatements(result.blocks).length, ms: result.ms,
@@ -110,7 +121,17 @@ function run(index: number, quiet: boolean): { solved: boolean; cost: number; st
   if (!check.solved || check.errorCount > 0) {
     return { solved: false, cost: 0, steps: 0, ms: result.ms, note: `FAILED VERIFICATION (${check.errorCount} errors)` };
   }
-  if (outDir) writeFileSync(join(outDir, `proof-${index}.lisp`), `${text}\n`, 'utf8');
+  if (outDir) {
+    writeFileSync(join(outDir, `${boardKey(puzzle)}.machine.lisp`), proofFile(text, {
+      board: boardKey(puzzle),
+      index,
+      status: `solved, ${puzzle.size ** 2}/${puzzle.size ** 2} cells`,
+      statements: allStatements(trimmed).length,
+      cost: proofCost(trimmed),
+      made: `${today()} by prove.ts ${args.join(' ')}`.trim(),
+      lineage: ['machine (saturation search)'],
+    }), 'utf8');
+  }
   if (!quiet) {
     console.log(`\n${text}\n`);
     console.log(`cost ${result.cost} -> ${proofCost(trimmed)} after trimming, ` +

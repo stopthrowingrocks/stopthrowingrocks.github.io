@@ -15,6 +15,8 @@
  * whole branch is the answer being built.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
+import { boardKey, proofFile, readHeader, today } from '../src/provenance';
 import { childContainers, evaluate } from '../src/engine';
 import { parseProof, printProof } from '../src/proofText';
 import { parseLevels } from '../src/puzzles';
@@ -140,6 +142,20 @@ if (recheck.bad > 0 || recheck.settled < base.settled) {
 }
 const out = flag('out');
 if (out) {
-  writeFileSync(out, `${text}\n`, 'utf8');
+  const was = readHeader(readFileSync(file, 'utf8'));
+  writeFileSync(out, proofFile(text, {
+    board: boardKey(puzzle),
+    index,
+    status: `partial, ${after.settled}/${total} cells`,
+    statements: allStatements(best).length,
+    cost: proofCost(best),
+    made: `${today()} by prune-partial.ts ${args.slice(2).join(' ')}`.trim(),
+    from: `${basename(file)} (${allStatements(original).length} statements, `
+      + `cost ${proofCost(original)})`,
+    lineage: [
+      ...(was?.lineage ?? ['human']),
+      keepSuppositions ? 'pruned (suppositions kept)' : 'pruned',
+    ],
+  }), 'utf8');
   console.log(`written to ${out}`);
 }

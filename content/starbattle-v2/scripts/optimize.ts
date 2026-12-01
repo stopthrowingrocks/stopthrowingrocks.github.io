@@ -19,13 +19,15 @@
  * engine, and the result has to still solve the board with no step failing.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
+import { boardKey, proofFile, readHeader, today } from '../src/provenance';
 import { evaluate, initState, isSolved } from '../src/engine';
 import { parseProof, printProof } from '../src/proofText';
 import { parseLevels } from '../src/puzzles';
 import { runProof } from '../src/agentTool';
 import { boardAdvancingMoves, contradictionMoves, proofCost, statementCost } from '../src/search';
 import levelsData from '../src/levels.json';
-import type { Block, PState, Puzzle } from '../src/types';
+import type { Block, HypExpr, PState, Puzzle } from '../src/types';
 
 const args = process.argv.slice(2);
 const index = Number(args[0]);
@@ -155,6 +157,77 @@ function substitute(blocks: Block[], attempts: number): Block[] {
   return current;
 }
 
+// ── 3. Collapsing a split that forces a cell ────────────────────────────────────
+
+/*
+ * A split whose part covers one cell always forces that cell. The parts partition the
+ * hypothesis and their upper bounds total its count, so the singleton's bound is tight at 1 —
+ * which means the pair
+ *
+ *   (split H _ … (clique X) …)        cost 3
+ *   (stars H-i)                       cost 1
+ *
+ * says no more than the single statement `(stars (- H (+ <every other part>)))`, cost 3, put
+ * where the split was. Hoisting it leaves the split saying nothing — its singleton part folds
+ * to `★{} = 0` and its other part becomes the hypothesis itself, "already known" — so removal
+ * then clears the pair away.
+ *
+ * Neither pass above can find this. Removal only deletes, and both statements are needed as
+ * they stand. Substitution weighs one statement against a cheaper one in the same slot, and
+ * here the replacement (3) is *dearer* than the statement it replaces (1); it only pays when
+ * the split's 3 goes with it. That makes this a k->1 rewrite, which is a different shape.
+ *
+ * It is also the one rewrite here that cannot change what the proof proves: the same cell is
+ * settled at the same point either way. What it changes is what gets *named* — the split's
+ * other parts never enter scope — so a later statement referring to one of them is what makes
+ * a candidate fail, and the re-check catches that.
+ */
+
+let collapseCounter = 0;
+const freshEid = () => `collapse-${++collapseCounter}`;
+
+/** The cells a part covers, when that is written on its face. */
+function partCells(part: HypExpr | null): number[] | null {
+  if (!part) return null;
+  return part.kind === 'clique' || part.kind === 'bound' ? part.cells : null;
+}
+
+/** `(+ a b c)`, nested left as the printer writes it. */
+function sumOf(parts: HypExpr[]): HypExpr | null {
+  return parts.reduce<HypExpr | null>(
+    (left, right) => (left ? { eid: freshEid(), kind: 'add', left, right } : right), null);
+}
+
+function collapseSingletonSplits(blocks: Block[]): Block[] {
+  let current = blocks;
+  const tried = new Set<string>();
+  for (;;) {
+    const at = current.findIndex(block => {
+      if (block.type !== 'split' || tried.has(block.id) || !block.expr) return false;
+      return block.parts.some(part => partCells(part)?.length === 1);
+    });
+    if (at === -1) return current;
+    const split = current[at] as Extract<Block, { type: 'split' }>;
+    tried.add(split.id);
+
+    const forced = split.parts.findIndex(part => partCells(part)?.length === 1);
+    const others = split.parts.filter((_, index) => index !== forced);
+    const rest = sumOf(others);
+    if (!rest || !split.expr) continue;
+    const hoisted: Block = {
+      id: `${split.id}-collapsed`,
+      type: 'stars',
+      expr: { eid: freshEid(), kind: 'sub', left: split.expr, right: rest },
+    };
+    const candidate = removeDeadWeight(
+      [...current.slice(0, at), hoisted, ...current.slice(at + 1)]);
+    if (!holds(candidate) || proofCost(candidate) >= proofCost(current)) continue;
+    console.log(`  split at ${at + 1}: ${proofCost(current)} -> ${proofCost(candidate)}`
+      + ` by forcing its one-cell part directly`);
+    current = candidate;
+  }
+}
+
 // ── Run ─────────────────────────────────────────────────────────────────────────
 
 console.log(`${puzzle.name} #${puzzle.categoryIndex} (index ${index})`);
@@ -167,6 +240,10 @@ console.log(`original:  ${describe(original)}`);
 let started = Date.now();
 let best = removeDeadWeight(original);
 console.log(`removal:   ${describe(best)}  (${((Date.now() - started) / 1000).toFixed(1)}s)`);
+
+started = Date.now();
+best = collapseSingletonSplits(best);
+console.log(`collapse:  ${describe(best)}  (${((Date.now() - started) / 1000).toFixed(1)}s)`);
 
 const attempts = Number(flag('substitute') ?? 0);
 if (attempts > 0) {
@@ -185,6 +262,17 @@ if (!check.solved || check.errorCount > 0) {
 console.log(`cost ${proofCost(original)} -> ${proofCost(best)}`);
 const out = flag('out');
 if (out) {
-  writeFileSync(out, `${text}\n`, 'utf8');
+  // The header carries what a filename cannot: which board, how big, and what it came from.
+  const was = readHeader(readFileSync(file, 'utf8'));
+  writeFileSync(out, proofFile(text, {
+    board: boardKey(puzzle),
+    index,
+    status: `solved, ${puzzle.size ** 2}/${puzzle.size ** 2} cells`,
+    statements: allStatements(best).length,
+    cost: proofCost(best),
+    made: `${today()} by optimize.ts ${args.slice(2).join(' ')}`.trim(),
+    from: `${basename(file)} (${describe(original)})`,
+    lineage: [...(was?.lineage ?? ['human']), 'pruned'],
+  }), 'utf8');
   console.log(`written to ${out}`);
 }
