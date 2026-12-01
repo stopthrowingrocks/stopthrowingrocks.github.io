@@ -4,6 +4,7 @@
  *
  *   npx tsx scripts/prove.ts <index> [options]
  *   npx tsx scripts/prove.ts 5x5 [options]
+ *   npx tsx scripts/prove.ts <first>-<last> [options]
  *
  * Options: --max-ceiling N   dearest statement to consider (default 6)
  *          --case-ceiling N  dearest statement inside a case argument (default 4)
@@ -12,6 +13,13 @@
  *          --body-generators forced | split | full — what a body may argue with.
  *                            "forced" is the built-in default and cannot reach a pigeonhole,
  *                            which is the shape most refutations need
+ *          --fast-arithmetic generate arithmetic by shape — a fact, one thing minus one
+ *                            thing, bands of rows or columns against regions — instead of
+ *                            enumerating every combination under the price ceiling
+ *          --fact-splits     also split a line by facts already held, not only by cliques
+ *          --defines MODE    name intermediate facts that sit inside one line and pay at
+ *                            once: `forcing` (a cheap statement then settles cells) or
+ *                            `split` (or a new split becomes possible)
  *          --no-cases        arithmetic only
  *          --time MS         per puzzle
  *          --verbose         narrate each statement as it lands
@@ -71,8 +79,13 @@ function trim(puzzle: Puzzle, blocks: Block[]): Block[] {
 function run(index: number, quiet: boolean): { solved: boolean; cost: number; steps: number; ms: number; note: string } {
   const puzzle = puzzles[index];
   const result = prove(puzzle, initState(puzzle), {
-    maxCeiling: num('max-ceiling', 6),
+    // Shape-driven arithmetic finds a band statement as cheaply at price twelve as at two,
+    // so its ceiling is the dearest band there can be rather than a search budget.
+    maxCeiling: num('max-ceiling', args.includes('--fast-arithmetic') ? 2 * puzzle.size : 6),
+    fastArithmetic: args.includes('--fast-arithmetic'),
     caseCeiling: num('case-ceiling', 4),
+    factSplits: args.includes('--fact-splits'),
+    defines: flag('defines') as 'forcing' | 'split' | undefined,
     noCases: args.includes('--no-cases'),
     forgetAllCases: args.includes('--forget-all'),
     caseDepth: num('case-depth', 1),
@@ -140,8 +153,12 @@ function run(index: number, quiet: boolean): { solved: boolean; cost: number; st
   return { solved: true, cost: proofCost(trimmed), steps: allStatements(trimmed).length, ms: result.ms, note: '' };
 }
 
-if (target === '5x5') {
-  const indices = puzzles.map((p, i) => [p, i] as const).filter(([p]) => p.size === 5).map(([, i]) => i);
+// A batch is the 5x5 corpus by name, or any run of indices written `first-last`.
+const range = /^(\d+)-(\d+)$/.exec(target);
+if (target === '5x5' || range) {
+  const indices = range
+    ? puzzles.map((_, i) => i).filter(i => i >= Number(range[1]) && i <= Number(range[2]))
+    : puzzles.map((p, i) => [p, i] as const).filter(([p]) => p.size === 5).map(([, i]) => i);
   console.log('index  cost  steps      ms  result');
   let solved = 0;
   const costs: number[] = [];

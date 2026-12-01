@@ -1,9 +1,10 @@
 import { applyStep, assume, isSolved } from './engine';
 import {
-  boardAdvancingMoves, forcedMoves, proofCost, splitMoves, statementCost, tally, newProbe, probeTotal,
+  boardAdvancingMoves, fastArithmeticMoves, forcedMoves, proofCost, splitMoves, statementCost, tally, newProbe, probeTotal,
   type Move, type SearchOptions,
 } from './search';
 import { signedMoves } from './signed';
+import { defineMoves } from './defines';
 import type { Block, BoolExpr, Fact, PState, Puzzle } from './types';
 
 /**
@@ -131,13 +132,24 @@ export function levelMoves(puzzle: Puzzle, state: PState, level: number, options
     const forced = at(forcedMoves(puzzle, state, options));
     if (forced.length > 0) return forced;
   }
-  const signed = at(signedMoves(puzzle, state, { ...options, maxStatementCost: level }));
-  if (signed.length > 0) return signed;
+  if (options.fastArithmetic) {
+    const fast = at(fastArithmeticMoves(puzzle, state, options));
+    if (fast.length > 0) return fast;
+  } else {
+    const signed = at(signedMoves(puzzle, state, { ...options, maxStatementCost: level }));
+    if (signed.length > 0) return signed;
 
-  const exhaustive = at(boardAdvancingMoves(puzzle, state, { ...options, maxStatementCost: level }));
-  if (exhaustive.length > 0) return exhaustive;
+    const exhaustive = at(boardAdvancingMoves(puzzle, state, { ...options, maxStatementCost: level }));
+    if (exhaustive.length > 0) return exhaustive;
+  }
 
-  return at(splitMoves(puzzle, state, options));
+  const splits = at(splitMoves(puzzle, state, options));
+  if (splits.length > 0 || !options.defines) return splits;
+
+  // Last of all, and only when asked: a fact worth naming although it settles nothing. It
+  // comes after the split for the reason the split comes after everything else — neither
+  // moves the board, so neither should be bought while something that does is on offer.
+  return at(defineMoves(puzzle, state, { ...options, maxStatementCost: level }));
 }
 
 export interface SaturateResult {
@@ -495,6 +507,9 @@ export function findCase(
           maxCeiling: ceiling,
           noCases: depth <= 1,
           caseDepth: depth - 1,
+          // A refutation is looking for a contradiction, not building a vocabulary: naming
+          // facts inside one costs a full enumeration per level of every body tried.
+          defines: undefined,
           // An inner level argues one price cheaper than the level above, rather than being
           // pinned at the floor: a sub-argument capped at 2 can barely buy anything, which
           // makes the extra depth look useless when it is only underfunded.

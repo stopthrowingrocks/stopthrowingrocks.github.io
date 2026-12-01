@@ -219,6 +219,89 @@ function derivationExpr(outer: Leaf[], inner: Leaf[]): HypExpr {
   return inner.length === 0 ? left : { eid: exprId(), kind: 'sub', left, right: sumExpr(inner) };
 }
 
+/** What one legal combination comes to: the cells left over and the count over them. */
+type DifferenceVisitor = (
+  outer: Leaf[], inner: Leaf[], cells: number[], op: FactOp, target: number,
+) => void;
+
+/**
+ * Every statement-shaped combination of the pool, up to a price: a sum of disjoint facts,
+ * minus a sum of disjoint things sitting inside it.
+ *
+ * There is no cap on how many facts a combination may hold — operators simply cost, and the
+ * ceiling is what stops the enumeration. A sum of m facts costs m-1 operators; subtracting a
+ * sum of n more costs another n.
+ *
+ * Walked rather than returned because two consumers want different things from the same
+ * walk. A forcing statement keeps the combinations whose count settles every cell left; an
+ * intermediate fact keeps some of the ones that do not. Enumerating twice to ask two
+ * questions of the same combinations would double the dearest thing the prover does.
+ */
+function forEachDifference(
+  puzzle: Puzzle, state: PState, maxStatementCost: number, shuffleLeaves: number | undefined,
+  visit: DifferenceVisitor,
+): void {
+  const leaves = leavesOf(puzzle, state, shuffleLeaves);
+
+  /** Grow the subtracted sum, one disjoint insider at a time. */
+  const growInner = (
+    outer: Leaf[], outerCells: number[], outerOp: FactOp, outerTarget: number,
+    insiders: Leaf[], from: number,
+    inner: Leaf[], innerCells: Set<number>, innerOp: FactOp, innerTarget: number,
+    spent: number,
+  ) => {
+    if (inner.length > 0) {
+      // Subtracting flips the direction of the inner bound.
+      const upper = hasUpper(outerOp) && hasLower(innerOp);
+      const lower = hasLower(outerOp) && hasUpper(innerOp);
+      if (upper || lower) {
+        visit(outer, inner,
+          outerCells.filter(c => !innerCells.has(c)),
+          upper && lower ? '=' : upper ? '<=' : '>=',
+          outerTarget - innerTarget);
+      }
+    }
+    for (let i = from; i < insiders.length; i++) {
+      const leaf = insiders[i];
+      if (leaf.cells.some(c => innerCells.has(c))) continue;
+      // Each extra term adds an operator, plus one for the `-` on the first of them.
+      const cost = spent + 1 + leaf.cost;
+      if (1 + cost > maxStatementCost) continue;
+      growInner(outer, outerCells, outerOp, outerTarget, insiders, i + 1,
+        [...inner, leaf], new Set([...innerCells, ...leaf.cells]),
+        inner.length === 0 ? leaf.op : combineSums(innerOp, leaf.op),
+        innerTarget + leaf.target, cost);
+    }
+  };
+
+  /** Grow the outer sum, then try everything that can be subtracted from it. */
+  const growOuter = (
+    outer: Leaf[], outerCells: number[], outerOp: FactOp, outerTarget: number,
+    from: number, spent: number,
+  ) => {
+    const outerSet = new Set(outerCells);
+    visit(outer, [], outerCells, outerOp, outerTarget);
+    if (1 + spent + 1 <= maxStatementCost) {
+      const insiders = leaves.filter(leaf =>
+        !outer.includes(leaf) && leaf.cells.length < outerCells.length && leaf.cells.every(c => outerSet.has(c)));
+      growInner(outer, outerCells, outerOp, outerTarget, insiders, 0, [], new Set(), '=', 0, spent);
+    }
+    for (let i = from; i < leaves.length; i++) {
+      const leaf = leaves[i];
+      // Summing cliques as the outer term proves nothing a single one would not.
+      if (leaf.expr.kind !== 'ref') continue;
+      if (leaf.cells.some(c => outerSet.has(c))) continue;
+      const cost = spent + 1 + leaf.cost;
+      if (1 + cost > maxStatementCost) continue;
+      growOuter([...outer, leaf], [...outerCells, ...leaf.cells],
+        combineSums(outerOp, leaf.op), outerTarget + leaf.target, i + 1, cost);
+    }
+  };
+
+  leaves.forEach((leaf, index) =>
+    growOuter([leaf], leaf.cells, leaf.op, leaf.target, index + 1, leaf.cost));
+}
+
 /**
  * The statements worth trying from this state: take disjoint facts, subtract disjoint facts
  * that sit inside them, and keep the combinations whose resulting count forces every
@@ -226,12 +309,8 @@ function derivationExpr(outer: Leaf[], inner: Leaf[]): HypExpr {
  * the engine, which is what collapses a root with ~130 single derivations down to a handful.
  */
 export const boardAdvancingMoves: MoveGenerator = (puzzle, state, options) => {
-  // There is no cap on how many facts a statement may combine — operators simply cost, and
-  // the statement's cost ceiling is what stops the enumeration. A sum of m facts costs m-1
-  // operators; subtracting a sum of n more costs another n.
   const maxStatementCost = options.maxStatementCost ?? 5;
   const before = resolved(state);
-  const leaves = leavesOf(puzzle, state, options.shuffleLeaves);
   const seen = new Map<string, {
     type: 'stars' | 'elims'; expr: HypExpr; cost: number; cells: number[]; reads: Set<number>;
   }>();
@@ -265,63 +344,7 @@ export const boardAdvancingMoves: MoveGenerator = (puzzle, state, options) => {
     seen.set(key, { type, expr, cost, cells, reads });
   };
 
-  /** Grow the subtracted sum, one disjoint insider at a time. */
-  const growInner = (
-    outer: Leaf[], outerCells: number[], outerOp: FactOp, outerTarget: number,
-    insiders: Leaf[], from: number,
-    inner: Leaf[], innerCells: Set<number>, innerOp: FactOp, innerTarget: number,
-    spent: number,
-  ) => {
-    if (inner.length > 0) {
-      // Subtracting flips the direction of the inner bound.
-      const upper = hasUpper(outerOp) && hasLower(innerOp);
-      const lower = hasLower(outerOp) && hasUpper(innerOp);
-      if (upper || lower) {
-        emit(outer, inner,
-          outerCells.filter(c => !innerCells.has(c)),
-          upper && lower ? '=' : upper ? '<=' : '>=',
-          outerTarget - innerTarget);
-      }
-    }
-    for (let i = from; i < insiders.length; i++) {
-      const leaf = insiders[i];
-      if (leaf.cells.some(c => innerCells.has(c))) continue;
-      // Each extra term adds an operator, plus one for the `-` on the first of them.
-      const cost = spent + 1 + leaf.cost;
-      if (1 + cost > maxStatementCost) continue;
-      growInner(outer, outerCells, outerOp, outerTarget, insiders, i + 1,
-        [...inner, leaf], new Set([...innerCells, ...leaf.cells]),
-        inner.length === 0 ? leaf.op : combineSums(innerOp, leaf.op),
-        innerTarget + leaf.target, cost);
-    }
-  };
-
-  /** Grow the outer sum, then try everything that can be subtracted from it. */
-  const growOuter = (
-    outer: Leaf[], outerCells: number[], outerOp: FactOp, outerTarget: number,
-    from: number, spent: number,
-  ) => {
-    const outerSet = new Set(outerCells);
-    emit(outer, [], outerCells, outerOp, outerTarget);
-    if (1 + spent + 1 <= maxStatementCost) {
-      const insiders = leaves.filter(leaf =>
-        !outer.includes(leaf) && leaf.cells.length < outerCells.length && leaf.cells.every(c => outerSet.has(c)));
-      growInner(outer, outerCells, outerOp, outerTarget, insiders, 0, [], new Set(), '=', 0, spent);
-    }
-    for (let i = from; i < leaves.length; i++) {
-      const leaf = leaves[i];
-      // Summing cliques as the outer term proves nothing a single one would not.
-      if (leaf.expr.kind !== 'ref') continue;
-      if (leaf.cells.some(c => outerSet.has(c))) continue;
-      const cost = spent + 1 + leaf.cost;
-      if (1 + cost > maxStatementCost) continue;
-      growOuter([...outer, leaf], [...outerCells, ...leaf.cells],
-        combineSums(outerOp, leaf.op), outerTarget + leaf.target, i + 1, cost);
-    }
-  };
-
-  leaves.forEach((leaf, index) =>
-    growOuter([leaf], leaf.cells, leaf.op, leaf.target, index + 1, leaf.cost));
+  forEachDifference(puzzle, state, maxStatementCost, options.shuffleLeaves, emit);
 
   // Only now build the statements and put them to the engine, which is the expensive part.
   const moves: Move[] = [];
@@ -337,6 +360,47 @@ export const boardAdvancingMoves: MoveGenerator = (puzzle, state, options) => {
   }
   return moves;
 };
+
+/** An exact count the pool does not hold yet, and the cheapest way found to write it. */
+export interface Residue {
+  cells: number[];
+  target: number;
+  expr: HypExpr;
+  cost: number;
+}
+
+/**
+ * The exact counts a difference leaves behind without settling anything.
+ *
+ * The forcing generator walks these same combinations and throws them away: a count of one
+ * star among three cells crosses nothing out, so it is not a move. But it is knowledge — a
+ * person writes it down as a `define` and uses it later, as a part to split a region by or as
+ * the fact that becomes tight once a neighbour settles.
+ *
+ * Only differences, which is the shape asked for: something subtracted from a strict
+ * superset of it. Sums alone are left out. Exact counts only, since a bare bound is a much
+ * weaker thing to hold; and only ones that are news — not forcing (those are moves), and not
+ * a count the pool already has over the same cells.
+ */
+export function residues(puzzle: Puzzle, state: PState, options: SearchOptions): Residue[] {
+  const maxStatementCost = options.maxStatementCost ?? 5;
+  const held = new Set(state.facts.filter(fact => fact.op === '=').map(fact => fact.cells.join(',')));
+  const found = new Map<string, Residue>();
+  forEachDifference(puzzle, state, maxStatementCost, options.shuffleLeaves,
+    (outer, inner, cells, op, target) => {
+      if (inner.length === 0 || op !== '=') return;
+      if (target <= 0 || target >= cells.length) return;
+      const key = cells.join(',');
+      if (held.has(key)) return;
+      // The price is the leaves and the operators between them, plus one for the statement.
+      const cost = 1 + [...outer, ...inner].reduce((sum, leaf) => sum + leaf.cost, 0)
+        + (outer.length - 1) + inner.length;
+      const existing = found.get(key);
+      if (existing && existing.cost <= cost) return;
+      found.set(key, { cells: [...cells], target, expr: derivationExpr(outer, inner), cost });
+    });
+  return [...found.values()];
+}
 
 /**
  * Every partition of `cells` into exactly `parts` king-cliques.
@@ -418,8 +482,73 @@ export const splitMoves: MoveGenerator = (puzzle, state, options) => {
       writes: new Set(),
     });
   }
+  if (options.factSplits) moves.push(...factSplitMoves(puzzle, state, facts));
   return moves;
 };
+
+/**
+ * Splits where one or two of the parts are facts the pool already holds, not cliques.
+ *
+ * A clique is the part that needs no justification: it holds at most one star because its
+ * cells all touch. But the rule a split rests on is only that the parts' upper bounds total
+ * the count, and any fact with an upper bound has one. So a region whose cells are "what is
+ * left of row 5, plus a 2x2 block" splits into exactly-as-many-as-row-5-needs and exactly one
+ * — which no clique tiling can say, because the row's remainder is not a clique.
+ *
+ * The parts that are facts cost nothing to name, where a clique costs one, so these are also
+ * the cheaper splits when they exist. One or two fact parts only: a third is rare, and each
+ * extra one multiplies the candidates.
+ */
+function factSplitMoves(puzzle: Puzzle, state: PState, facts: Fact[]): Move[] {
+  const moves: Move[] = [];
+  const touching = (cells: number[]) => cells.every((a, i) =>
+    cells.slice(i + 1).every(b => neighbors(a, puzzle.size).includes(b)));
+  for (const fact of facts) {
+    if (fact.op !== '=' && fact.op !== '>=') continue;
+    if (fact.target < 2 || fact.cells.length <= fact.target) continue;
+    const whole = new Set(fact.cells);
+    // A part has to bound its cells from above, sit strictly inside, and not be a clique in
+    // disguise — one star over cells that all touch is what the clique tiling already offers.
+    const parts = facts.filter(part => part.id !== fact.id && hasUpper(part.op)
+      && part.target >= 1 && part.cells.length > part.target
+      && part.cells.length < fact.cells.length && part.cells.every(c => whole.has(c))
+      && !(part.target === 1 && touching(part.cells)));
+    const choices: Fact[][] = parts.map(part => [part]);
+    parts.forEach((a, i) => parts.slice(i + 1).forEach(b => {
+      if (!a.cells.some(c => b.cells.includes(c))) choices.push([a, b]);
+    }));
+    for (const chosen of choices) {
+      const taken = new Set(chosen.flatMap(part => part.cells));
+      const rest = fact.cells.filter(c => !taken.has(c));
+      const left = fact.target - chosen.reduce((sum, part) => sum + part.target, 0);
+      // Nothing left to place, or everything left is a star: that is a forcing statement,
+      // and the arithmetic generators already own it.
+      if (left <= 0 || rest.length <= left) continue;
+      const tilings = cliqueTilings(puzzle, rest, left);
+      if (tilings.length === 0) continue;
+      const best = tilings.reduce((a, b) => (tilingRank(a) <= tilingRank(b) ? a : b));
+      const block: Block = {
+        id: blockId(),
+        type: 'split',
+        name: '',
+        expr: { eid: exprId(), kind: 'ref', factId: fact.id },
+        parts: [
+          ...chosen.map(part => ({ eid: exprId(), kind: 'ref', factId: part.id }) as HypExpr),
+          ...best.map(cells => ({ eid: exprId(), kind: 'clique', cells: [...cells] }) as HypExpr),
+        ],
+      };
+      const step = applyStep(puzzle, state, block);
+      if (step.status !== 'ok') continue;
+      moves.push({
+        block, cost: statementCost(block), state: step.state,
+        signature: `split|${fact.id}|${chosen.map(part => part.id).join('+')}`,
+        reads: new Set(fact.cells),
+        writes: new Set(),
+      });
+    }
+  }
+  return moves;
+}
 
 /**
  * Statements that need no derivation: a fact whose count already settles every cell it
@@ -587,6 +716,24 @@ export interface SearchOptions {
    * entirely. This is the lever for asking how much of a work figure is the board.
    */
   shuffleLeaves?: number;
+  /**
+   * Generate arithmetic by shape rather than by enumeration: see `fastArithmeticMoves`.
+   * Replaces the signed and exhaustive generators, and ignores the price ceiling for what
+   * it finds, since finding a band statement costs the same whatever it is priced at.
+   */
+  fastArithmetic?: boolean;
+  /**
+   * Offer splits whose parts include facts already in the pool, not only cliques. Off by
+   * default so the change is measured against the prover as it stands.
+   */
+  factSplits?: boolean;
+  /**
+   * Define intermediate facts: an exact count left by a difference that settles nothing but
+   * sits inside one line of the board, kept when it immediately pays. `forcing` asks that a
+   * cheap statement settles cells once it is defined; `split` also accepts a split it makes
+   * possible. Off by default, for the same reason.
+   */
+  defines?: 'forcing' | 'split';
   /**
    * The most one statement may cost. There is no separate limit on operators — combining
    * more facts simply costs more, and this is where that stops.
@@ -760,3 +907,141 @@ export function search(puzzle: Puzzle, state: PState, options: SearchOptions = {
   }
   return { found: false, blocks: [], cost: 0, exhausted, nodes, generated, merged, slept, ms: Date.now() - started, best };
 }
+
+// ── Fast arithmetic ─────────────────────────────────────────────────────────────
+
+/**
+ * Arithmetic by shape instead of by enumeration.
+ *
+ * The general generator walks every sum of facts minus every sum of things inside it, and
+ * its cost runs away with the price ceiling: seconds per state at six on a 10x10, and a
+ * board that needs a statement priced at eight does not get one. But the statements proofs
+ * actually contain are few in kind. Measured over the stored and generated proofs, 97% of
+ * them name at most two things — a fact that is already tight, or one thing minus one thing
+ * — and the rest are sums of whole lines minus sums of whole lines, nearly always a band of
+ * adjacent rows or columns against the regions inside it or covering it.
+ *
+ * So this builds exactly those, at whatever they cost:
+ *
+ *   a fact alone                       already tight
+ *   one thing minus one thing inside   line − region, clique − part, fact − clique, …
+ *   two facts minus one or two inside  the small mixed cases, cheap enough to try all of
+ *   a band of rows or columns          against the regions wholly inside it, and against
+ *                                      the regions that together cover it
+ *
+ * The last is the textbook technique — "these four rows lie inside these four regions" —
+ * and it is found by walking the N(N+1)/2 bands rather than by pricing it, so a statement
+ * costing eight or twelve is no dearer to find than one costing two.
+ *
+ * What it gives up is everything else the walk could reach: three-fact sums that are not
+ * bands, sums involving cliques, differences of split parts. The engine still checks every
+ * statement, so the loss is in what gets found, never in what is sound.
+ */
+const fastCache = new WeakMap<PState, Move[]>();
+
+export const fastArithmeticMoves: MoveGenerator = (puzzle, state, options) => {
+  const cached = fastCache.get(state);
+  if (cached) return cached;
+  const before = resolved(state);
+  const leaves = leavesOf(puzzle, state);
+  const facts = leaves.filter(leaf => leaf.expr.kind === 'ref');
+  const exact = facts.filter(leaf => leaf.op === '=');
+  const idOf = (leaf: Leaf) => (leaf.expr.kind === 'ref' ? leaf.expr.factId ?? '' : '');
+
+  const seen = new Map<string, {
+    type: 'stars' | 'elims'; outer: Leaf[]; inner: Leaf[]; cost: number; cells: number[];
+  }>();
+  /** Weigh one combination, keeping it if its count settles every cell left over. */
+  const offer = (outer: Leaf[], inner: Leaf[]) => {
+    tally(options.probe, 'fast');
+    const taken = new Set(inner.flatMap(leaf => leaf.cells));
+    const cells = outer.flatMap(leaf => leaf.cells).filter(cell => !taken.has(cell));
+    if (cells.length === 0) return;
+    const outerOp = outer.map(leaf => leaf.op).reduce(combineSums);
+    const innerOp = inner.length ? inner.map(leaf => leaf.op).reduce(combineSums) : '=';
+    // Subtracting flips the direction of the inner bound.
+    const upper = hasUpper(outerOp) && (inner.length === 0 || hasLower(innerOp));
+    const lower = hasLower(outerOp) && (inner.length === 0 || hasUpper(innerOp));
+    const target = outer.reduce((sum, leaf) => sum + leaf.target, 0)
+      - inner.reduce((sum, leaf) => sum + leaf.target, 0);
+    const allElim = target === 0 && upper;
+    const allStar = target === cells.length && lower;
+    if (!allElim && !allStar) return;
+    const type = allStar ? 'stars' : 'elims';
+    const cost = 1 + [...outer, ...inner].reduce((sum, leaf) => sum + leaf.cost, 0)
+      + (outer.length - 1) + inner.length;
+    const key = `${type}|${[...cells].sort((a, b) => a - b).join(',')}`;
+    const existing = seen.get(key);
+    if (existing && existing.cost <= cost) return;
+    seen.set(key, { type, outer, inner, cost, cells });
+  };
+  const disjoint = (a: Leaf, b: Leaf) => !a.cells.some(cell => b.cellSet.has(cell));
+  const inside = (small: Leaf, big: Set<number>) => small.cells.every(cell => big.has(cell));
+
+  // A fact alone, and one thing minus one thing strictly inside it.
+  for (const fact of facts) offer([fact], []);
+  for (const a of leaves) {
+    for (const b of leaves) {
+      if (a === b || b.cells.length >= a.cells.length) continue;
+      if (a.expr.kind !== 'ref' && b.expr.kind !== 'ref') continue;   // clique − clique says nothing
+      if (inside(b, a.cellSet)) offer([a], [b]);
+    }
+  }
+
+  // Two exact facts minus one or two exact facts inside their union.
+  exact.forEach((a1, i) => exact.slice(i + 1).forEach(a2 => {
+    if (!disjoint(a1, a2)) return;
+    const union = new Set([...a1.cells, ...a2.cells]);
+    const within = exact.filter(leaf => leaf !== a1 && leaf !== a2 && inside(leaf, union)
+      // Inside one of the two alone is the one-minus-one case again.
+      && !inside(leaf, a1.cellSet) && !inside(leaf, a2.cellSet));
+    for (const b of within) offer([a1, a2], [b]);
+    within.forEach((b1, j) => within.slice(j + 1).forEach(b2 => {
+      if (disjoint(b1, b2)) offer([a1, a2], [b1, b2]);
+    }));
+  }));
+
+  // Bands of adjacent rows or columns, against the regions inside them and covering them.
+  const byId = new Map(exact.map(leaf => [idOf(leaf), leaf]));
+  const regions = exact.filter(leaf => /^region\d+$/.test(idOf(leaf)));
+  for (const lineId of [
+    (i: number) => `row${i + 1}`,
+    (i: number) => `col${String.fromCharCode(65 + i)}`,
+  ]) {
+    for (let start = 0; start < puzzle.size; start++) {
+      const band: Leaf[] = [];
+      for (let end = start; end < puzzle.size; end++) {
+        const line = byId.get(lineId(end));
+        // A line that is gone is fully settled and adds nothing; the band carries on past it.
+        if (line) band.push(line);
+        if (band.length === 0) continue;
+        const cells = new Set(band.flatMap(leaf => leaf.cells));
+        const within = regions.filter(region => inside(region, cells));
+        if (within.length > 0) offer([...band], within);
+        const covering = regions.filter(region => region.cells.some(cell => cells.has(cell)));
+        const covered = new Set(covering.flatMap(leaf => leaf.cells));
+        if (covering.length > 0 && [...cells].every(cell => covered.has(cell))) {
+          offer(covering, [...band]);
+        }
+      }
+    }
+  }
+
+  const moves: Move[] = [];
+  for (const [signature, candidate] of seen) {
+    const block: Block = {
+      id: blockId(), type: candidate.type, expr: derivationExpr(candidate.outer, candidate.inner),
+    };
+    const step = applyStep(puzzle, state, block);
+    if (step.status !== 'ok' || resolved(step.state) <= before) continue;
+    const reads = new Set<number>();
+    for (const leaf of [...candidate.outer, ...candidate.inner]) for (const cell of leaf.cells) reads.add(cell);
+    moves.push({
+      block, cost: candidate.cost, state: step.state, signature, reads,
+      writes: writeFootprint(puzzle, candidate.cells, candidate.type),
+    });
+  }
+  moves.sort((a, b) => a.cost - b.cost);
+  fastCache.set(state, moves);
+  return moves;
+};
